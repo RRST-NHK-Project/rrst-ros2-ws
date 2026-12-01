@@ -1,0 +1,54 @@
+# =====================================================================
+# TR独ステ(操舵 DM2325 + 駆動 DCモータ735)の damiao_ctrl 設定
+#   このファイルは「操舵(Damiao)だけ」の設定。駆動のDCモータ735は別のESP32・別のCAN線で、
+#   このパッケージでは動かせない(引き継ぎ資料 0.2節・3.2節)。
+#   対応するESP32ファーム: ros2can/generated_firmware/soki_damiao_tr_204 (DEVICE_ID 204)
+#   手本: damiao_ctrl.yaml (BR独ステ = 独ステ1号機、2026-11-09実機確認済み)
+#   ※書き換えたら colcon build してから起動し直す(installされたものが読まれるため)。
+#   ※起動は全ターミナルで export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+# =====================================================================
+
+damiao_driver_node:
+  ros__parameters:
+    device_id: 204             # ESP32ファーム(soki_damiao_tr_204/src/config.hpp の DEVICE_ID)と同じ
+    motor_count: 1             # 操舵1台のみ = config.hpp の DAMIAO_MOTORS の行数
+    first_motor_number: 1      # トピック名は damiao/motor1
+    cmd_timeout_sec: 0.5       # cmdがこの時間届かないと自動でDISABLE
+    feedback_timeout_sec: 0.5  # モータ帰還がこの時間途絶えたらfeedback_ok=0にして警告
+    max_vel_radps: 45.6        # max_vel_per_motor を書かない時の既定
+    # DM2325 = 実測の最高速度48rad/s(ESCのMAX_SPD 1200 ÷ 減速比25)の95%。
+    # ESP32の DAMIAO_MOTORS の3列目と必ず同じ値にする。
+    max_vel_per_motor: [45.6]
+    publish_rate_hz: 50.0
+
+# 【操舵だけを単体で試す時】のノード。駆動(DC)は動かせない。
+# 操舵と駆動をいっしょに動かすには tr_drive の tr_unit_teleop_node を使う。
+ps4_teleop_node:
+  ros__parameters:
+    # 軸・ボタン番号は2026-10-14実機確認済み(DualShock 4 USB有線, joy 3.3.0)
+    motor_numbers: [1]                # 1=TRユニット1 操舵(DM2325)
+    control_modes: ["angle"]          # 操舵は角度制御。駆動(DC)はこのノードでは動かせない
+    stick_y_axes: [4]                 # 右スティック上下(上が+)
+    stick_x_axes: [3]                 # 右スティック左右
+    invert_axes: [false]              # 右に倒して左を向く時は true
+    deadman_button_index: 5           # R1(押している間だけ動く)
+    estop_button_index: 9             # Options(E-STOP)
+    zero_button_index: 2              # △(今の向きを「スティック上」にする)
+    max_vel_radps: 45.6               # angle制御では使わない(velocity用)
+    max_vel_per_motor: [45.6]
+    deadzone: 0.08
+    angle_vel_limit_radps: 2.0        # 初回実機用に遅く(BR独ステは10.0)。確認後に上げる
+    angle_deadzone: 0.5               # これ未満しか倒していない時は今の向きを保つ
+    # 単位はDM2325【出力軸】のrad。操舵の歯車比10なら 操舵角 = これ ÷ 10。
+    # ※ps4_teleop_node は angle_limit_rad に π(3.14159)〜12.4 を要求し、それ未満だと
+    #   起動時にFATALで落ちる(ps4_teleop_node.cpp 117行)。無限回転向けの作りのため。
+    #   よって最小の 3.15 を入れている(= 操舵 ±18.0°)。
+    # ※有限回転の範囲をこれより細かく絞りたい時は、このノードではなく
+    #   tr_drive の tr_unit_teleop_node(steer_limit_rad)を使う。あちらはπの下限が無く、
+    #   範囲外の向きを「操舵180°反転+駆動逆転」で作る。
+    angle_limit_rad: 3.15
+    joy_timeout_sec: 0.5              # /joyがこの時間途絶えたら停止
+
+motor_monitor:
+  ros__parameters:
+    motor_numbers: [1]
