@@ -32,4 +32,3 @@ ak_gamepad_node:
     publish_period_ms: 10    # 指令を送る周期 [ms] (10 = 100Hz)
     joy_timeout_s: 0.5       # joy がこの時間途絶えたら停止 [s]。0 以下で無効
 
-っっっっっっっｓ

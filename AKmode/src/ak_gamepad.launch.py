@@ -2,7 +2,7 @@
 # joy_node と ak_gamepad_node を、config/ak_params.yaml を読み込んで一度に起動する。
 #
 #   ros2 launch AKmode ak_gamepad.launch.py
-#   ros2 launch AKmode ak_gamepad.launch.py params_file:=/path/to/my_params.yaml
+#   ros2 launch AKmode ak_gamepad.launch.py params_file
 #   ros2 launch AKmode ak_gamepad.launch.py use_joy:=false     # joy_node を別で起動している場合
 #
 # ros2can (serial_tx_<ID> / serial_rx_<ID> を橋渡しするノード) は含めていないので、
