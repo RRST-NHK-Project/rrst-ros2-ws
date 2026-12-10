@@ -54,8 +54,31 @@ public:
         has_fb_ = true;
     }
 
+    // ---- 他のノード/ファイルから直接指令する API ----
+    // 速度 [ERPM] を指定 (±max_erpm に制限、accel_erpm の傾きで加減速)。
+    // 他の API でモードを変えるまで有効。
+    void setVelocity(double erpm) {
+        mode_ = Mode::Velocity;
+        direct_ = true;
+        vel_target_ = std::min(std::max(erpm, -p_.max_erpm), p_.max_erpm);
+    }
+    // 位置 [deg] を指定 (±3200 に制限)。現在位置から遠い値を入れると一気に動くので注意。
+    void setPosition(double deg) {
+        mode_ = Mode::Position;
+        target_deg_ = clampDeg(deg);
+    }
+    // 停止 (速度 0 を保持)
+    void stop() { setVelocity(0.0); }
+
+    // モードを切り替える。位置モードはフィードバック未受信だと切り替えられず false を返す
+    // (速度モードは常に成功)。位置モードに入るときは目標を現在位置に取り込む。
+    bool setMode(Mode m) {
+        if (m == Mode::Velocity) { selectVelocity(); return true; }
+        return selectPosition();
+    }
+
     // ---- ボタン操作 ----
-    void selectVelocity() { mode_ = Mode::Velocity; vel_cmd_ = 0.0; }
+    void selectVelocity() { mode_ = Mode::Velocity; direct_ = false; vel_cmd_ = 0.0; }
     bool selectPosition() {                          // フィードバック未受信なら false
         if (!has_fb_) return false;
         target_deg_ = fb_.pos_deg;
@@ -80,7 +103,7 @@ public:
         const double s = applyDeadzone(stick_);
 
         if (mode_ == Mode::Velocity) {
-            const double desired = deadman_ ? s * p_.max_erpm : 0.0;
+            const double desired = direct_ ? vel_target_ : (deadman_ ? s * p_.max_erpm : 0.0);
             const double step = p_.accel_erpm * dt;
             vel_cmd_ += std::min(std::max(desired - vel_cmd_, -step), step);
             out[m] = clamp16(vel_cmd_ / 10.0);
@@ -116,6 +139,8 @@ private:
     bool deadman_ = false;
     double vel_cmd_ = 0.0;
     double target_deg_ = 0.0;
+    bool direct_ = false;        // true: setVelocity() の値を使う / false: スティック+デッドマン
+    double vel_target_ = 0.0;
     Feedback fb_;
     bool has_fb_ = false;
 };

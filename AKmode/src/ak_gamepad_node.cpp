@@ -5,13 +5,18 @@
 //
 // 起動例:
 //   ros2 run joy joy_node
-//   ros2 run <ros2can のノード> ...        (serial_tx_11 / serial_rx_11 を橋渡しするもの)
-//   ros2 run ak_mode ak_gamepad_node --ros-args -p device_id:=11 -p motor:=1
+//   ros2 run <ros2can のノード> ...        (serial_tx_<ID> / serial_rx_<ID> を橋渡しするもの)
+//   ros2 run AKmode ak_gamepad_node --ros-args -p device_id:=11 -p motor:=1 -p mode:=velocity
+//
+// モードはプログラム側で選ぶ (コントローラのボタンでは切り替えない):
+//   起動時 : -p mode:=velocity | position
+//   動作中 : ros2 param set /ak_gamepad_node mode position
+//   (位置モードはフィードバックを受信していないと入れない。起動時指定なら受信後に自動で入る)
+//   ボタンでも切り替えたい場合のみ -p button_mode_switch:=true (× = 速度, ○ = 位置)
 //
 // 操作 (PS4):
 //   L1 : 押している間だけ動作 (デッドマン)。離すと 速度=減速停止 / 位置=その位置を保持
 //   左スティック上下 : 速度モード=速度 / 位置モード=目標位置を動かす
-//   ×  : 速度モード     ○ : 位置モード (現在位置を目標に取り込んで開始)
 //   △  : 位置モード中に目標を現在位置へ再同期
 //   十字キー上/下 : 位置モード中、目標を ±step_deg (L1 を押しながら)
 
@@ -58,12 +63,63 @@ public:
         rclcpp::contexts::get_global_default_context()->add_pre_shutdown_callback(
             [this]() { sendZeroOnShutdown(); });
 
+        button_mode_switch_ = get_parameter("button_mode_switch").as_bool();
+        param_cb_ = add_on_set_parameters_callback(
+            std::bind(&AkGamepadNode::onParameters, this, std::placeholders::_1));
+
         RCLCPP_INFO(get_logger(), "tx: %s  rx: %s  motor: %d", tx_topic.c_str(), rx_topic.c_str(),
                     static_cast<int>(get_parameter("motor").as_int()));
-        RCLCPP_INFO(get_logger(), "L1:デッドマン ×:速度 ○:位置 △:再同期 十字上下:目標±step");
+        RCLCPP_INFO(get_logger(), "L1:デッドマン △:再同期 十字上下:目標±step  (モードは param 'mode' で切替)");
+
+        std::string reason;
+        applyMode(get_parameter("mode").as_string(), /*startup=*/true, reason);
     }
 
 private:
+    // mode パラメータを反映する。受け付けたら true。
+    // startup=true で位置モードにフィードバック待ちなら、受信後に自動で切り替える。
+    bool applyMode(const std::string& name, bool startup, std::string& reason) {
+        if (name == "velocity") {
+            ctrl_.setMode(ak::Mode::Velocity);
+            pending_position_ = false;
+            RCLCPP_INFO(get_logger(), "モード: 速度");
+            return true;
+        }
+        if (name == "position") {
+            if (ctrl_.setMode(ak::Mode::Position)) {
+                pending_position_ = false;
+                RCLCPP_INFO(get_logger(), "モード: 位置 (目標=現在位置 %.1f deg)", ctrl_.targetDeg());
+                return true;
+            }
+            if (startup) {
+                pending_position_ = true;
+                RCLCPP_INFO(get_logger(), "位置モード指定: フィードバック受信後に切り替えます (それまで速度0)");
+                return true;
+            }
+            reason = "フィードバック未受信のため位置モードに入れません";
+            return false;
+        }
+        reason = "mode は velocity か position を指定してください";
+        return false;
+    }
+
+    rcl_interfaces::msg::SetParametersResult onParameters(const std::vector<rclcpp::Parameter>& params) {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto& p : params) {
+            if (p.get_name() == "mode") {
+                std::string reason;
+                if (!applyMode(p.as_string(), /*startup=*/false, reason)) {
+                    result.successful = false;
+                    result.reason = reason;
+                }
+            } else if (p.get_name() == "button_mode_switch") {
+                button_mode_switch_ = p.as_bool();
+            }
+        }
+        return result;
+    }
+
     // -p max_erpm:=500 (整数) でも 500.0 (小数) でも受け付ける
     void declareNum(const std::string& name, double def) {
         rcl_interfaces::msg::ParameterDescriptor desc;
@@ -78,7 +134,7 @@ private:
     }
 
     ak::ControlParams makeParams() {
-        declare_parameter<int>("device_id", 11);       // config.hpp の DEVICE_ID
+        declare_parameter<int>("device_id", 101);       // config.hpp の DEVICE_ID
         declare_parameter<int>("motor", 1);             // 1-4
         declareNum("max_erpm", 3000.0);
         declareNum("accel_erpm", 6000.0);
@@ -86,6 +142,8 @@ private:
         declareNum("step_deg", 90.0);
         declareNum("deadzone", 0.1);
         declare_parameter<int>("publish_period_ms", 10);
+        declare_parameter<std::string>("mode", "velocity");   // velocity / position
+        declare_parameter<bool>("button_mode_switch", false); // true で × / ○ でも切替可
         declareNum("joy_timeout_s", 0.5);  // 0 以下で無効
 
         ak::ControlParams p;
@@ -119,10 +177,11 @@ private:
         const bool up = msg->axes[kAxisDpadY] > 0.5;
         const bool down = msg->axes[kAxisDpadY] < -0.5;
 
-        if (cross && !last_cross_) ctrl_.selectVelocity();
-        if (circle && !last_circle_ && !ctrl_.selectPosition()) {
-            RCLCPP_WARN(get_logger(), "フィードバック未受信のため位置モードに入れません (%s を確認)",
-                        ("serial_rx_" + std::to_string(get_parameter("device_id").as_int())).c_str());
+        if (button_mode_switch_) {   // 既定では無効 (モードはプログラム側で切替)
+            if (cross && !last_cross_) ctrl_.setMode(ak::Mode::Velocity);
+            if (circle && !last_circle_ && !ctrl_.setMode(ak::Mode::Position)) {
+                RCLCPP_WARN(get_logger(), "フィードバック未受信のため位置モードに入れません");
+            }
         }
         if (triangle && !last_triangle_) ctrl_.syncTarget();
         if (up && !last_up_) ctrl_.stepTarget(+1);
@@ -138,6 +197,10 @@ private:
     void feedbackCallback(const std_msgs::msg::Int16MultiArray::SharedPtr msg) {
         if (msg->data.size() < static_cast<size_t>(ak::kSlots)) return;
         ctrl_.setFeedback(msg->data.data());
+        if (pending_position_ && ctrl_.setMode(ak::Mode::Position)) {
+            pending_position_ = false;
+            RCLCPP_INFO(get_logger(), "モード: 位置 (目標=現在位置 %.1f deg)", ctrl_.targetDeg());
+        }
     }
 
     void timerCallback() {
@@ -193,6 +256,9 @@ private:
     bool last_cross_ = false, last_circle_ = false, last_triangle_ = false;
     bool last_up_ = false, last_down_ = false;
     std::atomic<bool> shutting_down_{false};
+    bool button_mode_switch_ = false;
+    bool pending_position_ = false;
+    rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
 
     rclcpp::Publisher<std_msgs::msg::Int16MultiArray>::SharedPtr pub_;
     rclcpp::Subscription<std_msgs::msg::Int16MultiArray>::SharedPtr fb_sub_;

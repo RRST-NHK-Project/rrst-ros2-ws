@@ -1,0 +1,35 @@
+# ak_params.yaml
+# ak_gamepad_node の設定ファイル。
+# 先頭のキー (ak_gamepad_node) はノード名と一致している必要があります。
+#
+# 使い方:
+#   ros2 launch AKmode ak_gamepad.launch.py
+#   ros2 run AKmode ak_gamepad_node --ros-args --params-file <このファイルのパス>
+# 値を変えたあとは、起動し直すだけで反映されます
+# (colcon build --symlink-install でビルドしていれば、再ビルドも不要です)。
+
+ak_gamepad_node:
+  ros__parameters:
+    # ---- 接続 ----
+    device_id: 11            # ファームウェア (config.hpp) の DEVICE_ID。serial_tx_<ID> / serial_rx_<ID> の <ID>
+    motor: 1                 # 動かすモータ番号 (1-4)。config.hpp の CUBEMARS_MOTOR_ID_1..4 に対応
+
+    # ---- モード ----
+    mode: velocity           # 起動時のモード: velocity (速度) / position (位置)
+                             # 動作中は ros2 param set /ak_gamepad_node mode position でも変更可
+    button_mode_switch: false  # true にすると × = 速度モード / ○ = 位置モード でも切り替えられる
+
+    # ---- 速度モード ----
+    max_erpm: 3000.0         # スティック全開の速度 [ERPM] (電気角速度。出力軸 rpm = ERPM / (極対数 x 減速比10))
+    accel_erpm: 6000.0       # 加減速の傾きの上限 [ERPM/s]。小さいほどゆっくり加減速する
+
+    # ---- 位置モード ----
+    max_dps: 90.0            # スティック全開で目標位置が動く速さ [deg/s]
+    step_deg: 90.0           # 十字キー 1 回で目標位置を動かす量 [deg]
+
+    # ---- 入力・通信 ----
+    deadzone: 0.1            # スティックのデッドゾーン (0.0-1.0)
+    publish_period_ms: 10    # 指令を送る周期 [ms] (10 = 100Hz)
+    joy_timeout_s: 0.5       # joy がこの時間途絶えたら停止 [s]。0 以下で無効
+
+っっっっっっっｓ
