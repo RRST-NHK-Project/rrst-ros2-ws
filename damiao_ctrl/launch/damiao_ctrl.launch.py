@@ -16,8 +16,7 @@ def generate_launch_description():
     use_joy = LaunchConfiguration('use_joy')
     use_builtin_bridge = LaunchConfiguration('use_builtin_bridge')
     serial_port = LaunchConfiguration('serial_port')
-    config_file = PathJoinSubstitution(
-        [FindPackageShare('damiao_ctrl'), 'config', 'damiao_ctrl.yaml'])
+    config_file = LaunchConfiguration('config')
 
     return LaunchDescription([
         # このlaunchで起動するノードは同じPC内だけで通信する。既定(SUBNET)だと
@@ -32,6 +31,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_builtin_bridge', default_value='false',
             description='ros2canの代わりに旧来のbridge_nodeを起動するか'),
+        DeclareLaunchArgument(
+            'config',
+            default_value=PathJoinSubstitution(
+                [FindPackageShare('damiao_ctrl'), 'config', 'damiao_ctrl.yaml']),
+            description='読み込む設定ファイル(例: 段階速度テストは config/damiao_step_test.yaml)'),
         DeclareLaunchArgument(
             'serial_port', default_value='/dev/ttyACM0',
             description='ESP32のUSBシリアルポート(use_builtin_bridge:=trueの時のみ使用)'),

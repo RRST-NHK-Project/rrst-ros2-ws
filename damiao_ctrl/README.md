@@ -168,6 +168,66 @@ ros2 topic pub -r 20 damiao/motor1/cmd std_msgs/msg/Float32MultiArray "{data: [0
   (R1を離して押し直すまで再開しない)。
 - R1を押した瞬間の目標は現在位置なので、押しただけでは回らない。
 
+## BR独ステ4輪(中継、2026-12-24〜)
+
+USBはHOSTの1本だけ。HOSTとノード3枚(VAR基板)と8台のESCが、**1本のCAN線(1Mbps)**につながる
+(VAR基板のCANは1系統なので、基板間の4本線とESCへの2本線は同じ線)。HOSTが、ノードの分も
+同じUSBでPCとやり取りし、CANで中継する。PCからは、Damiaoの基板が4枚あるのと同じに見える。
+
+| 独ステ | 基板 | DEVICE_ID | ファーム(ros2can/generated_firmware/) | 操舵 DM2325 | 駆動 DM3519 | トピック |
+|---|---|---|---|---|---|---|
+| 1 | HOST(USB) | 201 | var_damiao_br_u1_host | ESC 1 / 0x21 | ESC 2 / 0x22 | motor1・2 |
+| 2 | ノード2 | 207 | var_damiao_br_u2_node | ESC 3 / 0x23 | ESC 4 / 0x24 | motor3・4 |
+| 3 | ノード3 | 208 | var_damiao_br_u3_node | ESC 5 / 0x25 | ESC 6 / 0x26 | motor5・6 |
+| 4 | ノード4 | 209 | var_damiao_br_u4_node | ESC 7 / 0x27 | ESC 8 / 0x28 | motor7・8 |
+
+- 原点センサーは各基板のENC2(serial_rx の19番: 1=空、2=原点。17・18番は端の瞬間の位置。Kahoさんの処理)。
+- 仕組みは ros2can の `firmware/xiao-esp32-s3_can2io/src/damiao_relay.hpp`。ros2canは1本のUSBで
+  複数のDEVICE_IDを扱う(`ros2can/hardware_manager.py`)。各DEVICE_IDのフレームは50Hz。
+- ファームの書き込みは1枚ずつUSBで(ノードもその時だけUSBをつなぐ。ESP32は見分けがつかないので、
+  2枚同時につながない)。ノードは書き込み後、USBで何も送らない(正しい)。
+  ```bash
+  cd ~/ros2_ws/src/ros2can/generated_firmware/var_damiao_br_u1_host && ~/.platformio/penv/bin/pio run -t upload --upload-port /dev/ttyACM0
+  ```
+- 起動(ros2canは別ターミナル。どちらも LOCALHOST を付ける):
+  ```bash
+  export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && source ~/ros2_ws/install/setup.bash && ros2 run ros2can ros2can --nogui
+  ```
+  ```bash
+  export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && source ~/ros2_ws/install/setup.bash && ros2 launch damiao_ctrl br4.launch.py use_joy:=true
+  ```
+  PS4: R1を押している間だけ動く。右スティック=操舵4台の向き、左スティック上下=駆動4台、△=操舵4台の今の向きを基準に、
+  Options=非常停止。8台の段階速度テストは `config:=…/damiao_br4_step_test.yaml`。
+- 2026-12-24 実機確認: 8台とも返事・状態0、1台ずつ低速で回して他が動かないこと、PS4で4輪の操舵・駆動。
+- **困った時(2026-12-24に実際に起きたこと)**:
+  - ESCの返事が無い → ESCの24V、ESCまでのCAN線の断線、**CANHとCANLの入れ違い**(全部あった)。
+    USB-CANを(終端抵抗を付けずに)線に足して `python3 ~/ros2_ws/src/damiao_ctrl/scripts/can_listen_count.py /dev/ttyACM0` で
+    線の上のフレームを数えると切り分けられる。HOSTのUSBのフレームは `scripts/usb_frame_count.py`(ros2canを止めて使う)。
+  - 終端抵抗は線の両端の2つだけ(今はHOSTとノード4)。途中の基板には付けない。
+  - HOSTが一度にUSBへ書きすぎるとフレームが壊れた → HOSTは5msごとに1フレームを交代で送るように直した。
+  - 駆動(DM3519)の「内部の位置が12radを超えた」警告は、速度制御では問題ない(内部の位置をモータ軸で数えるため)。
+
+## 段階速度テスト(PS4の○、2026-12-10〜)
+
+新しいモータの動作確認用。設定は `config/damiao_step_test.yaml`(BR独ステの回路セット:
+DEVICE_ID 201、モータ1=DM2325、モータ2=DM3519)。2台とも速度制御で回す。
+
+- **R1を押しながら○**を押すごとに、2台とも **0→30→60→90→0%** の速度になる
+  (%は `max_vel_per_motor` に対する割合。90% = DM2325 41.0rad/s、DM3519 36.0rad/s)。
+  ○は押した瞬間だけ数える(押しっぱなしでは1段だけ)。R1を離している時の○は無視する。
+- **R1を離す・Options(E-STOP)・コントローラが途絶えると止まり、段は0%に戻る**
+  (R1を押し直した瞬間に速い段のまま回り出さないように)。
+- 段と各モータの速度は ps4_teleop_node のログに出る。回る向きを逆にするなら `invert_axes` を `true`。
+- 段は `step_ratios`(0〜1、最初は0)、ボタンは `step_button_index`(既定1=○)で変えられる。
+
+```bash
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && source ~/ros2_ws/install/setup.bash && ros2 launch damiao_ctrl damiao_ctrl.launch.py use_joy:=true config:=$HOME/ros2_ws/install/damiao_ctrl/share/damiao_ctrl/config/damiao_step_test.yaml
+```
+
+- モータは固定して、何にも触れない状態で回すこと(操舵ユニットに付けたまま回さない)。
+- 速度制御で回したDM2325は内部の位置が大きくなり、角度制御が拒否される。角度制御に戻す前に
+  モータの24Vを入れ直すこと。
+
 ## 安全上の注意
 
 止まる仕組み(2026-10-14 実機確認済み):

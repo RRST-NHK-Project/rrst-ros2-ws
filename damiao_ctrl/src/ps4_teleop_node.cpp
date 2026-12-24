@@ -9,6 +9,13 @@
 //                 押すと「今の向き」を基準(=スティック上)にし直す。
 //               ・R1を押した瞬間の目標は現在位置(押した瞬間に急に回らない)。
 //               ・回転方向が鏡写し(右に倒すと左を向く)ならinvert_axesをtrueにする。
+//   "step":     ○(step_button_index)を押すごとに速度の段が step_ratios の順に進む
+//               (既定 0→30→60→90→0%。max_vel_per_motorに対する割合、VELモード)。
+//               動作確認用(config/damiao_step_test.yaml)。スティックは使わない。
+//               ・"step"のモータは全台が同じ段で動く。○はR1を押している間だけ受け付ける。
+//               ・R1を離す・E-STOP・joy途絶などで止めると段は最初(0%)に戻る
+//                 (R1を押し直した瞬間に速い段のまま回り出さないように)。
+//               ・回る向きを逆にするならinvert_axesをtrueにする。
 // 既定(config/damiao_ctrl.yaml、独ステ1号機): モータ1(操舵)=右スティックで角度、
 // モータ2(駆動)=左スティック上下で速度。R1・Options・各種停止は全台共通。
 // スティックを倒し切った時の速度は、モータごとに max_vel_per_motor で決める(書かなければ
@@ -92,6 +99,10 @@ public:
     deadman_button_index_ = declare_parameter<int>("deadman_button_index", 5);   // R1
     estop_button_index_ = declare_parameter<int>("estop_button_index", 9);       // Options
     zero_button_index_ = declare_parameter<int>("zero_button_index", 2);         // △
+    step_button_index_ = declare_parameter<int>("step_button_index", 1);         // ○
+    // step: 速度の段(max_vel_per_motorに対する割合、0〜1)。最初の段は0にする。
+    step_ratios_ = declare_parameter<std::vector<double>>(
+      "step_ratios", std::vector<double>{0.0, 0.3, 0.6, 0.9});
     max_vel_radps_ = declare_parameter<double>("max_vel_radps", 1.0);       // 初回動作確認用に控えめな値
     // velocity: モータごとの「倒し切った時の速度」[rad/s](motor_numbersと同じ順・同じ数)。
     // 空ならmax_vel_radpsを全モータに使う。angleのモータの値は使わない(何か入れておく)。
@@ -119,6 +130,15 @@ public:
       RCLCPP_FATAL(get_logger(), "angle_limit_radは%.2f〜12.4の範囲にしてください", M_PI);
       throw std::runtime_error("invalid angle_limit_rad");
     }
+    bool ratios_ok = !step_ratios_.empty() && step_ratios_[0] == 0.0;
+    for (const double r : step_ratios_) {
+      ratios_ok = ratios_ok && r >= 0.0 && r <= 1.0;
+    }
+    if (!ratios_ok) {
+      // 段は止めた時に最初へ戻るので、最初が0でないとR1を押した瞬間に回り出す
+      RCLCPP_FATAL(get_logger(), "step_ratiosは0〜1の値で、最初は0にしてください");
+      throw std::runtime_error("invalid step_ratios");
+    }
 
     std::string mapping;
     for (size_t i = 0; i < n; ++i) {
@@ -126,8 +146,11 @@ public:
       ch->motor_number = static_cast<int>(motor_numbers[i]);
       if (control_modes[i] == "angle") {
         ch->angle_mode = true;
+      } else if (control_modes[i] == "step") {
+        ch->step_mode = true;
+        has_step_ = true;
       } else if (control_modes[i] != "velocity") {
-        RCLCPP_FATAL(get_logger(), "control_modesは\"velocity\"か\"angle\"です: %s",
+        RCLCPP_FATAL(get_logger(), "control_modesは\"velocity\"・\"angle\"・\"step\"のどれかです: %s",
           control_modes[i].c_str());
         throw std::runtime_error("invalid control_modes");
       }
@@ -166,6 +189,8 @@ public:
       mapping += " モータ" + std::to_string(ch->motor_number) +
         (ch->angle_mode ?
         "=角度(軸" + std::to_string(ch->x_axis) + "," + std::to_string(ch->y_axis) + ")" :
+        ch->step_mode ?
+        "=段階速度(○、100%=" + format_vel(ch->max_vel) + "rad/s)" :
         "=速度(軸" + std::to_string(ch->y_axis) + "、最大" + format_vel(ch->max_vel) + "rad/s)") +
         (ch->invert ? "反転" : "");
       channels_.push_back(std::move(ch));
@@ -189,6 +214,15 @@ public:
       "実際のボタン配置は `ros2 topic echo /joy` で要確認)",
       mapping.c_str(), deadman_button_index_, estop_button_index_, zero_button_index_,
       angle_vel_limit_radps_, joy_timeout_sec_);
+    if (has_step_) {
+      std::string steps;
+      for (const double r : step_ratios_) {
+        steps += (steps.empty() ? "" : "→") + std::to_string(static_cast<int>(std::lround(r * 100.0))) + "%";
+      }
+      RCLCPP_INFO(
+        get_logger(), "段階速度: R1を押しながら○(ボタン%d)を押すごとに %s→(最初に戻る)。"
+        "R1を離すと0%%に戻ります", step_button_index_, steps.c_str());
+    }
   }
 
   ~Ps4TeleopNode() override
@@ -211,10 +245,11 @@ private:
   {
     int motor_number{1};
     bool angle_mode{false};
+    bool step_mode{false};     // step: ○で速度の段を切り替える(スティックは使わない)
     int y_axis{1};
     int x_axis{0};
     bool invert{false};
-    double max_vel{1.0};       // velocity: スティックを倒し切った時の速度[rad/s]
+    double max_vel{1.0};       // velocity: スティックを倒し切った時の速度[rad/s](step: 100%の速度)
     double target_vel{0.0};    // velocity: 速度指令[rad/s]
     double target_pos{0.0};    // angle: 角度指令[rad](モータの位置の値)
     double zero_pos{0.0};      // angle: スティック上に対応するモータの位置[rad]
@@ -270,12 +305,15 @@ private:
 
     bool axis_ok = true;
     for (const auto & ch : channels_) {
-      axis_ok = axis_ok && axis_in(*msg, ch->y_axis) && (!ch->angle_mode || axis_in(*msg, ch->x_axis));
+      axis_ok = axis_ok && (ch->step_mode || axis_in(*msg, ch->y_axis)) &&
+        (!ch->angle_mode || axis_in(*msg, ch->x_axis));
     }
     const auto button_ok = [&msg](int index) {
         return index >= 0 && static_cast<size_t>(index) < msg->buttons.size();
       };
-    if (!axis_ok || !button_ok(deadman_button_index_) || !button_ok(estop_button_index_)) {
+    if (!axis_ok || !button_ok(deadman_button_index_) || !button_ok(estop_button_index_) ||
+      (has_step_ && !button_ok(step_button_index_)))
+    {
       RCLCPP_ERROR_THROTTLE(
         get_logger(), *get_clock(), 2000,
         "/joyの軸/ボタン数(axes=%zu, buttons=%zu)が設定した番号に足りません。"
@@ -310,6 +348,12 @@ private:
     }
     zero_was_pressed_ = zero_pressed;
 
+    // ○: 押した瞬間だけ数える(押しっぱなしで段が進み続けないように)。
+    // 段を進めるのはR1で有効化している時だけ(下で処理)。
+    const bool step_pressed = has_step_ && msg->buttons[step_button_index_] != 0;
+    const bool step_edge = step_pressed && !step_was_pressed_;
+    step_was_pressed_ = step_pressed;
+
     const bool estop_pressed = msg->buttons[estop_button_index_] != 0;
     const bool deadman_held = msg->buttons[deadman_button_index_] != 0;
 
@@ -327,6 +371,9 @@ private:
       }
       armed_ = true;  // R1を離した状態を確認できたので、次の押下で有効化してよい
       set_enabled(false, "R1を離した");
+      if (step_edge) {
+        RCLCPP_INFO(get_logger(), "速度の段はR1を押しながら○で変えます(今は%d%%)", step_percent());
+      }
       return;
     }
     if (!armed_) {
@@ -336,7 +383,24 @@ private:
     }
 
     set_enabled(true, "R1押下");
+    if (step_edge) {
+      step_index_ = (step_index_ + 1) % step_ratios_.size();
+      std::string speeds;
+      for (const auto & ch : channels_) {
+        if (ch->step_mode) {
+          speeds += " モータ" + std::to_string(ch->motor_number) + "=" +
+            format_vel(step_ratios_[step_index_] * ch->max_vel) + "rad/s";
+        }
+      }
+      RCLCPP_INFO(get_logger(), "速度の段: %d%%(%s )", step_percent(), speeds.c_str());
+    }
     for (auto & ch : channels_) {
+      if (ch->step_mode) {
+        const double v = step_ratios_[step_index_] * ch->max_vel;
+        ch->target_vel = ch->invert ? -v : v;
+        ch->active = true;
+        continue;
+      }
       const double y = static_cast<double>(msg->axes[ch->y_axis]);
       if (!ch->angle_mode) {
         const double raw = std::abs(y) < deadzone_ ? 0.0 : y;
@@ -469,12 +533,26 @@ private:
         ch->active = false;  // 次に有効化する時、角度の目標は改めて現在位置から始める
         ch->blocked = false;
       }
+      if (step_index_ != 0) {
+        RCLCPP_INFO(get_logger(), "速度の段を%d%%に戻しました", static_cast<int>(std::lround(step_ratios_[0] * 100.0)));
+      }
+      step_index_ = 0;  // 次にR1を押した時は最初の段(0%)から
     }
+  }
+
+  int step_percent() const
+  {
+    return static_cast<int>(std::lround(step_ratios_[step_index_] * 100.0));
   }
 
   int deadman_button_index_{5};
   int estop_button_index_{9};
   int zero_button_index_{2};
+  int step_button_index_{1};
+  std::vector<double> step_ratios_;
+  bool has_step_{false};       // "step"のモータがある
+  size_t step_index_{0};       // 今の速度の段(step_ratios_の番号)
+  bool step_was_pressed_{false};
   double max_vel_radps_{1.0};
   double deadzone_{0.08};
   double angle_vel_limit_radps_{10.0};

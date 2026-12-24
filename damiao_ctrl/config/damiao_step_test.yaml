@@ -1,0 +1,41 @@
+# =====================================================================
+# 段階速度テスト用の設定(BR独ステの回路セット: ESP32 DEVICE_ID 201、
+# モータ1 = DM2325(ESC_ID 1 / MST 0x21)、モータ2 = DM3519(ESC_ID 2 / MST 0x22))
+#   R1を押しながら○を押すごとに、2台とも 0→30→60→90→0% の速度で回る(速度制御)。
+#   %は max_vel_per_motor に対する割合(90% = DM2325 41.0rad/s、DM3519 36.0rad/s)。
+#   R1を離すと止まり、段は0%に戻る。
+#   起動: ros2 launch damiao_ctrl damiao_ctrl.launch.py use_joy:=true config:=<このファイル>
+#   ※モータは固定して、何にも触れない状態で回すこと(操舵ユニットに付けたまま回さない)。
+#   ※速度制御で回したDM2325は内部の位置が大きくなり、角度制御が拒否される。
+#     角度制御に戻す前にモータの24Vを入れ直すこと。
+# =====================================================================
+
+damiao_driver_node:
+  ros__parameters:
+    device_id: 201
+    motor_count: 2
+    first_motor_number: 1
+    cmd_timeout_sec: 0.5
+    feedback_timeout_sec: 0.5
+    max_vel_radps: 45.6
+    max_vel_per_motor: [45.6, 40.0]   # 1=DM2325, 2=DM3519(ESP32の表の3列目と同じ値)
+    publish_rate_hz: 50.0
+
+ps4_teleop_node:
+  ros__parameters:
+    motor_numbers: [1, 2]
+    control_modes: ["step", "step"]   # step = ○で速度の段を切り替える
+    stick_y_axes: [1, 1]               # stepでは使わない(数をそろえるため)
+    stick_x_axes: [0, 0]               # stepでは使わない(数をそろえるため)
+    invert_axes: [false, false]        # step: trueで回る向きを逆にする
+    deadman_button_index: 5    # R1(押している間だけ動く)
+    estop_button_index: 9      # Options(E-STOP)
+    step_button_index: 1       # ○(押すごとに速度の段を進める)
+    step_ratios: [0.0, 0.3, 0.6, 0.9]  # 速度の段(max_vel_per_motorに対する割合)。最初は0にする
+    max_vel_radps: 45.6
+    max_vel_per_motor: [45.6, 40.0]   # 100%の速度[rad/s]
+    joy_timeout_sec: 0.5
+
+motor_monitor:
+  ros__parameters:
+    motor_numbers: [1, 2]

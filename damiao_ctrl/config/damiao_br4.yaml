@@ -1,0 +1,81 @@
+# =====================================================================
+# BR独ステ4輪(2026-12-24〜): USBはHOSTの1本だけ。HOSTが独ステ2〜4のノードのフレームもCANで中継する
+# (ros2canは1本のUSBで複数のDEVICE_IDを扱う)。PCからは、Damiaoの基板が4枚あるのと同じに見える。
+#   独ステk: 操舵 = モータ2k-1(DM2325、ESC_ID 2k-1 / MST 0x2(2k-1))、駆動 = モータ2k(DM3519、ESC_ID 2k / MST 0x2(2k))
+#   | 独ステ | 基板     | DEVICE_ID | ファーム(ros2can/generated_firmware/) | モータ |
+#   | 1      | HOST     | 201       | var_damiao_br_u1_host                 | 1・2   |
+#   | 2      | ノード2  | 207       | var_damiao_br_u2_node                 | 3・4   |
+#   | 3      | ノード3  | 208       | var_damiao_br_u3_node                 | 5・6   |
+#   | 4      | ノード4  | 209       | var_damiao_br_u4_node                 | 7・8   |
+#   ※速度の上限(max_vel_per_motor)は、ファームの DAMIAO_MOTORS の3列目と同じ値にする。
+# 起動: ros2 launch damiao_ctrl br4.launch.py [use_joy:=true] [config:=<このファイル>]
+# =====================================================================
+
+damiao_driver_u1:              # 独ステ1
+  ros__parameters:
+    device_id: 201
+    motor_count: 2
+    first_motor_number: 1       # damiao/motor1(操舵)・motor2(駆動)
+    cmd_timeout_sec: 0.5
+    feedback_timeout_sec: 0.5
+    max_vel_radps: 45.6
+    max_vel_per_motor: [45.6, 40.0]   # 操舵DM2325, 駆動DM3519
+    publish_rate_hz: 50.0
+
+damiao_driver_u2:              # 独ステ2
+  ros__parameters:
+    device_id: 207
+    motor_count: 2
+    first_motor_number: 3       # damiao/motor3(操舵)・motor4(駆動)
+    cmd_timeout_sec: 0.5
+    feedback_timeout_sec: 0.5
+    max_vel_radps: 45.6
+    max_vel_per_motor: [45.6, 40.0]   # 操舵DM2325, 駆動DM3519
+    publish_rate_hz: 50.0
+
+damiao_driver_u3:              # 独ステ3
+  ros__parameters:
+    device_id: 208
+    motor_count: 2
+    first_motor_number: 5       # damiao/motor5(操舵)・motor6(駆動)
+    cmd_timeout_sec: 0.5
+    feedback_timeout_sec: 0.5
+    max_vel_radps: 45.6
+    max_vel_per_motor: [45.6, 40.0]   # 操舵DM2325, 駆動DM3519
+    publish_rate_hz: 50.0
+
+damiao_driver_u4:              # 独ステ4
+  ros__parameters:
+    device_id: 209
+    motor_count: 2
+    first_motor_number: 7       # damiao/motor7(操舵)・motor8(駆動)
+    cmd_timeout_sec: 0.5
+    feedback_timeout_sec: 0.5
+    max_vel_radps: 45.6
+    max_vel_per_motor: [45.6, 40.0]   # 操舵DM2325, 駆動DM3519
+    publish_rate_hz: 50.0
+
+motor_monitor:
+  ros__parameters:
+    motor_numbers: [1, 2, 3, 4, 5, 6, 7, 8]
+
+ps4_teleop_node:
+  ros__parameters:
+    # 全ユニットで同じ動き(車輪を浮かせての確認用): 操舵4台 = 右スティックを倒した方向を向く(角度)、
+    # 駆動4台 = 左スティック上下で速度。△で操舵4台の「今の向き」を基準(スティック上)にする。
+    # ※原点合わせはしていない(電源を入れた時の向きが0)。向きをそろえてから△を押すこと。
+    motor_numbers: [1, 2, 3, 4, 5, 6, 7, 8]
+    control_modes: ["angle", "velocity", "angle", "velocity", "angle", "velocity", "angle", "velocity"]
+    stick_y_axes: [4, 1, 4, 1, 4, 1, 4, 1]
+    stick_x_axes: [3, 0, 3, 0, 3, 0, 3, 0]
+    invert_axes: [false, false, false, false, false, false, false, false]
+    deadman_button_index: 5    # R1(押している間だけ動く)
+    estop_button_index: 9      # Options(E-STOP)
+    zero_button_index: 2       # △
+    max_vel_radps: 45.6
+    max_vel_per_motor: [45.6, 40.0, 45.6, 40.0, 45.6, 40.0, 45.6, 40.0]
+    deadzone: 0.08
+    angle_vel_limit_radps: 10.0
+    angle_deadzone: 0.5
+    angle_limit_rad: 12.0
+    joy_timeout_sec: 0.5
